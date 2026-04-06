@@ -74,8 +74,47 @@
             );
         }
 
+        function AuthPage({ setAuthToken, onBack }) {
+            const [isLogin, setIsLogin] = useState(true);
+            const [email, setEmail] = useState("");
+            const [password, setPassword] = useState("");
+            const [error, setError] = useState("");
+            const handleSubmit = async (e) => {
+                e.preventDefault();
+                setError("");
+                try {
+                    const endpoint = isLogin ? "/login" : "/signup";
+                    const res = await fetch(`http://127.0.0.1:8000${endpoint}`, {
+                        method: "POST", headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ email, password })
+                    });
+                    const data = await res.json();
+                    if (res.ok) setAuthToken(data.access_token);
+                    else setError(data.detail || "Error authenticating");
+                } catch(err) { setError("Server error"); }
+            };
+            return (
+                <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="min-h-screen bg-black flex flex-col items-center justify-center relative overflow-hidden">
+                    <button onClick={onBack} className="absolute top-8 left-8 text-neutral-400 hover:text-white transition group"><i className="fa-solid fa-arrow-left group-hover:-translate-x-1 transition-transform"></i> Back</button>
+                    <div className="bg-[#121212] p-8 rounded-2xl border border-neutral-800 w-full max-w-md shadow-2xl relative z-10">
+                        <h2 className="text-3xl font-black mb-6 text-center tracking-tight text-white">{isLogin ? "Welcome Back" : "Create Account"}</h2>
+                        {error && <div className="text-red-500 mb-4 text-sm text-center font-bold bg-red-950/30 p-2 rounded border border-red-900/50">{error}</div>}
+                        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+                            <input type="email" placeholder="Email" value={email} onChange={(e)=>setEmail(e.target.value)} required className="w-full bg-[#0a0a0a] border border-neutral-700 p-3 rounded-xl focus:border-red-500 focus:outline-none text-white placeholder-neutral-500 transition-colors" />
+                            <input type="password" placeholder="Password" value={password} onChange={(e)=>setPassword(e.target.value)} required className="w-full bg-[#0a0a0a] border border-neutral-700 p-3 rounded-xl focus:border-red-500 focus:outline-none text-white placeholder-neutral-500 transition-colors" />
+                            <button type="submit" className="w-full bg-red-600 hover:bg-red-500 text-white font-bold py-3.5 rounded-xl transition-all shadow-[0_0_20px_rgba(220,38,38,0.2)] hover:shadow-[0_0_30px_rgba(220,38,38,0.4)]">{isLogin ? "Login to Workspace" : "Create Account"}</button>
+                        </form>
+                        <p className="mt-6 text-center text-sm text-neutral-400 cursor-pointer hover:text-white transition-colors" onClick={() => setIsLogin(!isLogin)}>
+                            {isLogin ? "Don't have an account? Sign up" : "Already have an account? Login"}
+                        </p>
+                    </div>
+                </motion.div>
+            );
+        }
+
         function App() {
             const [currentView, setCurrentView] = useState("home");
+            const [authToken, setAuthToken] = useState(localStorage.getItem("token") || "");
             const [fileData, setFileData] = useState(null);
             
             const [dashboardQuery, setDashboardQuery] = useState("");
@@ -99,13 +138,35 @@
                 setTimeout(() => setToast({ visible: false, message: "" }), 4000);
             };
 
+            const handleUrlUpload = async (url) => {
+                if (!url) return;
+                try {
+                    const res = await fetch("http://127.0.0.1:8000/upload-csv-url", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${authToken}` },
+                        body: JSON.stringify({ url })
+                    });
+                    const data = await res.json();
+                    if (res.ok) {
+                        setFileData({ fileId: data.file_id, filename: data.schema.filename, schema: data.schema });
+                        showToast(`Dataset from URL linked and analyzed.`);
+                    } else {
+                        showToast(data.detail || "Error connecting to server.");
+                    }
+                } catch (err) { showToast("Error connecting to server."); }
+            };
+
             const handleFileUpload = async (e) => {
                 const file = e.target.files[0];
                 if (!file) return;
                 const formData = new FormData();
                 formData.append("file", file);
                 try {
-                    const res = await fetch("http://127.0.0.1:8000/upload-csv", { method: "POST", body: formData });
+                   const res = await fetch("http://127.0.0.1:8000/upload-csv", { 
+                       method: "POST", 
+                       body: formData,
+                       headers: { "Authorization": `Bearer ${authToken}` }
+                   });
                     const data = await res.json();
                     if (res.ok) {
                         setFileData({ fileId: data.file_id, filename: data.schema.filename, schema: data.schema });
@@ -129,7 +190,10 @@
                 try {
                     const res = await fetch("http://127.0.0.1:8000/chat", {
                         method: "POST",
-                        headers: { "Content-Type": "application/json" },
+                        headers: { 
+                            "Content-Type": "application/json",
+                            "Authorization": `Bearer ${authToken}`
+                        },
                         body: JSON.stringify({ 
                             query: queryText, 
                             file_id: currentFileData.fileId, 
@@ -176,14 +240,21 @@
                     <Toast message={toast.message} isVisible={toast.visible} onClose={() => setToast({ visible: false, message: "" })} />
                     <AnimatePresence mode="wait">
                         {currentView === "home" ? (
-                            <HomePage key="home" onLaunch={() => setCurrentView("dashboard")} />
+                            <HomePage key="home" onLaunch={() => authToken ? setCurrentView("dashboard") : setCurrentView("auth")} />
+                        ) : currentView === "auth" ? (
+                            <AuthPage key="auth" setAuthToken={(token) => {
+                                localStorage.setItem("token", token);
+                                setAuthToken(token);
+                                setCurrentView("dashboard");
+                            }} onBack={() => setCurrentView("home")} />
                         ) : (
                             <Dashboard 
-                                key="dashboard" fileData={fileData} handleFileUpload={handleFileUpload}
+                                key="dashboard" fileData={fileData} handleFileUpload={handleFileUpload} handleUrlUpload={handleUrlUpload}
                                 dashboardQuery={dashboardQuery} setDashboardQuery={setDashboardQuery}
                                 chatQuery={chatQuery} setChatQuery={setChatQuery} runAgent={runAgent}
                                 loadingDashboard={loadingDashboard} loadingChat={loadingChat}
                                 dashboardData={dashboardData} chatHistory={chatHistory} chatEndRef={chatEndRef}
+                                onLogout={() => { localStorage.removeItem("token"); setAuthToken(""); setCurrentView("home"); setFileData(null); }}
                             />
                         )}
                     </AnimatePresence>
@@ -256,7 +327,7 @@
             );
         }
 
-        function Dashboard({ fileData, handleFileUpload, dashboardQuery, setDashboardQuery, chatQuery, setChatQuery, runAgent, loadingDashboard, loadingChat, dashboardData, chatHistory, chatEndRef }) {
+        function Dashboard({ fileData, handleFileUpload, handleUrlUpload, dashboardQuery, setDashboardQuery, chatQuery, setChatQuery, runAgent, loadingDashboard, loadingChat, dashboardData, chatHistory, chatEndRef, onLogout }) {
             const containerVariants = { hidden: { opacity: 0 }, show: { opacity: 1, transition: { staggerChildren: 0.1 } } };
             const itemVariants = { hidden: { opacity: 0, y: 20 }, show: { opacity: 1, y: 0, transition: { type: "spring", stiffness: 120 } } };
 
@@ -279,10 +350,19 @@
                                     <span className="hidden md:inline">{fileData ? "Replace Dataset" : "Upload CSV File"}</span>
                                     <input type="file" accept=".csv" className="hidden" onChange={handleFileUpload} />
                                 </label>
+                                <div className="mt-3 flex items-center gap-2">
+                                    <input type="text" placeholder="Or paste CSV URL..." id="csv-url-input" className="w-full bg-[#121212] border border-neutral-800 p-2.5 text-xs rounded-xl focus:outline-none focus:border-red-500 transition-colors text-white" onKeyDown={(e) => {
+                                        if (e.key === 'Enter') { handleUrlUpload(e.target.value); e.target.value = ''; }
+                                    }} />
+                                    <button onClick={() => {
+                                        const url = document.getElementById('csv-url-input').value;
+                                        if (url) { handleUrlUpload(url); document.getElementById('csv-url-input').value = ''; }
+                                    }} className="bg-[#121212] border border-neutral-800 hover:border-red-500 hover:text-red-400 text-neutral-400 rounded-xl p-2.5 px-3 text-xs transition-all"><i className="fa-solid fa-cloud-arrow-down"></i></button>
+                                </div>
                             </div>
 
                             {fileData && (
-                                <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} className="p-4 bg-red-950/20 border border-red-900/30 rounded-xl hidden md:flex flex-col gap-2">
+                                <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} className="p-4 bg-red-950/20 border border-red-900/30 rounded-xl hidden md:flex flex-col gap-2 mt-auto">
                                     <div className="flex items-center justify-between">
                                         <i className="fa-solid fa-file-csv text-red-400 text-2xl"></i>
                                         <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse shadow-[0_0_10px_#22c55e]"></span>
@@ -291,6 +371,9 @@
                                     <span className="text-xs text-neutral-500">Active & Ready</span>
                                 </motion.div>
                             )}
+                            <button onClick={onLogout} className="mt-auto md:mt-2 text-xs text-neutral-400 hover:text-white flex items-center justify-center gap-2 py-3 border border-neutral-800 rounded-xl hover:bg-red-900/20 hover:border-red-900/50 transition-all font-bold tracking-wide">
+                                <i className="fa-solid fa-right-from-bracket"></i> LOGOUT
+                            </button>
                         </div>
                     </div>
 

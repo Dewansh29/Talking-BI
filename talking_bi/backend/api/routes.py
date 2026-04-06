@@ -6,6 +6,13 @@ from langchain_core.messages import HumanMessage
 import uuid
 import os
 import json
+import requests
+import re
+from fastapi import Depends
+from sqlalchemy.orm import Session
+from backend.core.database import get_db
+from backend.core.models import User
+from backend.core.auth import get_password_hash, verify_password, create_access_token, get_current_user
 
 router = APIRouter()
 
@@ -21,8 +28,43 @@ class ChatRequest(BaseModel):
     filename: str
     schema_info: dict
 
+class UserCreate(BaseModel):
+    email: str
+    password: str
+
+class UserLogin(BaseModel):
+    email: str
+    password: str
+
+class URLUploadRequest(BaseModel):
+    url: str
+
+@router.post("/signup")
+def signup(user: UserCreate, db: Session = Depends(get_db)):
+    db_user = db.query(User).filter(User.email == user.email).first()
+    if db_user:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    
+    hashed_password = get_password_hash(user.password)
+    new_user = User(email=user.email, hashed_password=hashed_password)
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+    
+    access_token = create_access_token(data={"sub": str(new_user.id)})
+    return {"access_token": access_token, "token_type": "bearer"}
+
+@router.post("/login")
+def login(user: UserLogin, db: Session = Depends(get_db)):
+    db_user = db.query(User).filter(User.email == user.email).first()
+    if not db_user or not verify_password(user.password, db_user.hashed_password):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    
+    access_token = create_access_token(data={"sub": str(db_user.id)})
+    return {"access_token": access_token, "token_type": "bearer"}
+
 @router.post("/upload-csv")
-async def upload_csv(file: UploadFile = File(...)):
+async def upload_csv(file: UploadFile = File(...), current_user: dict = Depends(get_current_user)):
     if not file.filename.endswith('.csv'):
         raise HTTPException(status_code=400, detail="Only CSV files are allowed.")
     
@@ -40,8 +82,42 @@ async def upload_csv(file: UploadFile = File(...)):
         "schema": schema_info
     }
 
+@router.post("/upload-csv-url")
+def upload_csv_url(req: URLUploadRequest, current_user: dict = Depends(get_current_user)):
+    try:
+        url = req.url
+        # Handle Google Drive view URLs
+        drive_match = re.search(r"drive\.google\.com/file/d/([^/]+)", url)
+        if drive_match:
+            file_id = drive_match.group(1)
+            url = f"https://drive.google.com/uc?export=download&id={file_id}"
+            
+        print(f"Fetching CSV from: {url}")
+        response = requests.get(url, timeout=15)
+        response.raise_for_status()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to fetch CSV from URL: {str(e)}")
+    
+    filename = req.url.split("/")[-1]
+    if not filename.endswith(".csv"):
+        filename = "downloaded_data.csv"
+        
+    contents = response.content
+    file_id = str(uuid.uuid4())
+    
+    schema_info = extract_csv_schema(contents, filename, file_id)
+    
+    if "error" in schema_info:
+        raise HTTPException(status_code=500, detail=f"Error parsing CSV from URL: {schema_info['error']}")
+        
+    return {
+        "message": "CSV imported from URL successfully",
+        "file_id": file_id,
+        "schema": schema_info
+    }
+
 @router.post("/chat")
-async def chat_with_data(request: ChatRequest):
+async def chat_with_data(request: ChatRequest, current_user: dict = Depends(get_current_user)):
     db_path = request.schema_info.get("db_path", os.path.join(UPLOAD_DIR, f"{request.file_id}.db"))
     
     if not os.path.exists(db_path):
