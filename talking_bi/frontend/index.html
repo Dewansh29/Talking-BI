@@ -112,6 +112,58 @@
             );
         }
 
+        function MicrophoneButton({ onTranscribed, authToken }) {
+            const [isRecording, setIsRecording] = useState(false);
+            const mediaRecorderRef = useRef(null);
+            const audioChunksRef = useRef([]);
+
+            const toggleRecording = async () => {
+                if (isRecording) {
+                    if(mediaRecorderRef.current) mediaRecorderRef.current.stop();
+                    setIsRecording(false);
+                } else {
+                    try {
+                        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                        mediaRecorderRef.current = new MediaRecorder(stream);
+                        audioChunksRef.current = [];
+                        
+                        mediaRecorderRef.current.ondataavailable = (event) => {
+                            if (event.data.size > 0) audioChunksRef.current.push(event.data);
+                        };
+                        
+                        mediaRecorderRef.current.onstop = async () => {
+                            const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/wav' });
+                            stream.getTracks().forEach(track => track.stop());
+                            
+                            const formData = new FormData();
+                            formData.append("audio", audioBlob, "recording.wav");
+                            
+                            try {
+                                const response = await fetch("http://127.0.0.1:8000/transcribe", {
+                                    method: "POST",
+                                    headers: { "Authorization": `Bearer ${authToken}` },
+                                    body: formData
+                                });
+                                const data = await response.json();
+                                if (response.ok && data.text) {
+                                    onTranscribed(data.text);
+                                }
+                            } catch(err) { console.error("Transcription error", err); }
+                        };
+                        
+                        mediaRecorderRef.current.start();
+                        setIsRecording(true);
+                    } catch(err) { console.error("Mic access denied", err); }
+                }
+            };
+
+            return (
+                <button onClick={toggleRecording} title={isRecording ? "Stop Recording" : "Dictate via Microphone"} className={`flex items-center justify-center transition-all px-4 h-full shrink-0 ${isRecording ? 'text-red-500 animate-pulse bg-red-900/40 rounded-xl shadow-[0_0_15px_rgba(220,38,38,0.5)]' : 'text-neutral-400 hover:text-white hover:bg-neutral-800 rounded-xl'}`}>
+                    <i className="fa-solid fa-microphone"></i>
+                </button>
+            );
+        }
+
         function App() {
             const [currentView, setCurrentView] = useState("home");
             const [authToken, setAuthToken] = useState(localStorage.getItem("token") || "");
@@ -175,6 +227,25 @@
                 } catch (err) { showToast("Error connecting to server."); }
             };
 
+            const handleDbConnect = async (connStr, username, password) => {
+                if (!connStr) return;
+                showToast("Connecting to database, please wait...");
+                try {
+                    const res = await fetch("http://127.0.0.1:8000/connect-database", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${authToken}` },
+                        body: JSON.stringify({ connection_string: connStr, username, password, display_name: connStr.split("/").pop() || "external_db" })
+                    });
+                    const data = await res.json();
+                    if (res.ok) {
+                        setFileData({ fileId: data.file_id, filename: data.schema.filename, schema: data.schema });
+                        showToast(`Database connected: ${data.schema.tables?.length || 0} table(s) loaded.`);
+                    } else {
+                        showToast(data.detail || "Failed to connect to database.");
+                    }
+                } catch (err) { showToast("Error connecting to database."); }
+            };
+
             const runAgent = async (queryText, isDashboardCommand, currentFileData = fileData) => {
                 if (!currentFileData || !queryText) return;
                 
@@ -206,6 +277,14 @@
                     if (res.ok) {
                         if (data.answer) {
                             setChatHistory(prev => [...prev, { role: "ai", text: data.answer }]);
+                            
+                            // Speak the AI answer out loud if it's a general question
+                            if (!isDashboardCommand) {
+                                window.speechSynthesis.cancel();
+                                const utterance = new SpeechSynthesisUtterance(data.answer);
+                                utterance.rate = 1.0; // Normal speaking speed
+                                window.speechSynthesis.speak(utterance);
+                            }
                         }
                         
                         if (isDashboardCommand) {
@@ -249,12 +328,13 @@
                             }} onBack={() => setCurrentView("home")} />
                         ) : (
                             <Dashboard 
-                                key="dashboard" fileData={fileData} handleFileUpload={handleFileUpload} handleUrlUpload={handleUrlUpload}
+                                key="dashboard" fileData={fileData} handleFileUpload={handleFileUpload} handleUrlUpload={handleUrlUpload} handleDbConnect={handleDbConnect}
                                 dashboardQuery={dashboardQuery} setDashboardQuery={setDashboardQuery}
                                 chatQuery={chatQuery} setChatQuery={setChatQuery} runAgent={runAgent}
                                 loadingDashboard={loadingDashboard} loadingChat={loadingChat}
                                 dashboardData={dashboardData} chatHistory={chatHistory} chatEndRef={chatEndRef}
                                 onLogout={() => { localStorage.removeItem("token"); setAuthToken(""); setCurrentView("home"); setFileData(null); }}
+                                authToken={authToken}
                             />
                         )}
                     </AnimatePresence>
@@ -327,9 +407,13 @@
             );
         }
 
-        function Dashboard({ fileData, handleFileUpload, handleUrlUpload, dashboardQuery, setDashboardQuery, chatQuery, setChatQuery, runAgent, loadingDashboard, loadingChat, dashboardData, chatHistory, chatEndRef, onLogout }) {
+        function Dashboard({ fileData, handleFileUpload, handleUrlUpload, handleDbConnect, dashboardQuery, setDashboardQuery, chatQuery, setChatQuery, runAgent, loadingDashboard, loadingChat, dashboardData, chatHistory, chatEndRef, onLogout, authToken }) {
             const containerVariants = { hidden: { opacity: 0 }, show: { opacity: 1, transition: { staggerChildren: 0.1 } } };
             const itemVariants = { hidden: { opacity: 0, y: 20 }, show: { opacity: 1, y: 0, transition: { type: "spring", stiffness: 120 } } };
+            const [dbPanelOpen, setDbPanelOpen] = useState(false);
+            const [dbConnStr, setDbConnStr] = useState("");
+            const [dbUser, setDbUser] = useState("");
+            const [dbPass, setDbPass] = useState("");
 
             return (
                 <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex h-screen bg-[#050505] overflow-hidden bg-[url('data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAiIGhlaWdodD0iMjAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PGNpcmNsZSBjeD0iMiIgY3k9IjIiIHI9IjEiIGZpbGw9InJnYmEoMjU1LDI1NSwyNTUsMC4wMykiLz48L3N2Zz4=')]">
@@ -359,6 +443,17 @@
                                         if (url) { handleUrlUpload(url); document.getElementById('csv-url-input').value = ''; }
                                     }} className="bg-[#121212] border border-neutral-800 hover:border-red-500 hover:text-red-400 text-neutral-400 rounded-xl p-2.5 px-3 text-xs transition-all"><i className="fa-solid fa-cloud-arrow-down"></i></button>
                                 </div>
+                                <button onClick={() => setDbPanelOpen(!dbPanelOpen)} className="w-full mt-3 text-xs text-neutral-400 hover:text-white border border-neutral-800 p-2.5 rounded-xl hover:bg-white/5 transition-all">
+                                    {dbPanelOpen ? "Close DB Panel" : "Connect Database"}
+                                </button>
+                                {dbPanelOpen && (
+                                    <div className="mt-3 p-3 bg-[#121212] border border-neutral-800 rounded-xl space-y-2">
+                                        <input type="text" placeholder="Connection String" className="w-full bg-black border border-neutral-700 p-2 text-xs rounded text-white" onChange={(e) => setDbConnStr(e.target.value)} />
+                                        <input type="text" placeholder="Username" className="w-full bg-black border border-neutral-700 p-2 text-xs rounded text-white" onChange={(e) => setDbUser(e.target.value)} />
+                                        <input type="password" placeholder="Password" className="w-full bg-black border border-neutral-700 p-2 text-xs rounded text-white" onChange={(e) => setDbPass(e.target.value)} />
+                                        <button onClick={() => handleDbConnect(dbConnStr, dbUser, dbPass)} className="w-full bg-red-600 text-white text-xs font-bold py-2 rounded hover:bg-red-500">Connect</button>
+                                    </div>
+                                )}
                             </div>
 
                             {fileData && (
@@ -445,9 +540,10 @@
                                 <input 
                                     type="text" value={dashboardQuery} onChange={(e) => setDashboardQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && runAgent(dashboardQuery, true)}
                                     placeholder={fileData ? "Generate a bar chart showing top 5 products by revenue..." : "Upload a dataset to begin..."} disabled={!fileData || loadingDashboard}
-                                    className="flex-1 p-3 bg-transparent text-white focus:outline-none font-medium placeholder-neutral-500 disabled:opacity-50 text-sm md:text-base"
+                                    className="flex-1 p-3 bg-transparent text-white focus:outline-none font-medium placeholder-neutral-500 disabled:opacity-50 text-sm md:text-base cursor-text"
                                 />
-                                <button onClick={() => runAgent(dashboardQuery, true)} disabled={!fileData || loadingDashboard || !dashboardQuery} className="bg-white text-black hover:bg-neutral-200 px-6 py-3 rounded-xl font-bold disabled:opacity-50 transition-all flex items-center gap-2">
+                                <MicrophoneButton authToken={authToken} onTranscribed={setDashboardQuery} />
+                                <button onClick={() => runAgent(dashboardQuery, true)} disabled={!fileData || loadingDashboard || !dashboardQuery} className="bg-white text-black hover:bg-neutral-200 px-6 py-3 rounded-xl font-bold disabled:opacity-50 transition-all flex items-center gap-2 shrink-0">
                                     Generate <i className="fa-solid fa-bolt"></i>
                                 </button>
                             </div>
@@ -493,13 +589,14 @@
                         </div>
 
                         <div className="p-5 bg-[#0a0a0a] border-t border-white/5">
-                            <div className="flex items-center gap-2 bg-[#121212] border border-neutral-800 p-2 rounded-2xl focus-within:border-red-500/50 transition-colors">
+                            <div className="flex items-center gap-2 bg-[#121212] border border-neutral-800 p-2 rounded-2xl focus-within:border-red-500/50 transition-colors h-14">
+                                <MicrophoneButton authToken={authToken} onTranscribed={(text) => setChatQuery(prev => prev ? prev + " " + text : text)} />
                                 <input 
                                     type="text" value={chatQuery} onChange={(e) => setChatQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && runAgent(chatQuery, false)}
                                     placeholder="Ask Sevak a question..." disabled={!fileData || loadingChat}
-                                    className="flex-1 bg-transparent px-3 py-2 text-sm text-white focus:outline-none disabled:opacity-50"
+                                    className="flex-1 bg-transparent px-3 py-2 text-sm text-white focus:outline-none disabled:opacity-50 h-full"
                                 />
-                                <button onClick={() => runAgent(chatQuery, false)} disabled={!fileData || loadingChat || !chatQuery} className="bg-white text-black hover:bg-neutral-300 w-10 h-10 rounded-xl disabled:opacity-50 transition flex items-center justify-center">
+                                <button onClick={() => runAgent(chatQuery, false)} disabled={!fileData || loadingChat || !chatQuery} className="bg-white text-black hover:bg-neutral-300 w-10 h-10 rounded-xl disabled:opacity-50 transition flex items-center justify-center shrink-0">
                                     <i className="fa-solid fa-paper-plane text-sm"></i>
                                 </button>
                             </div>

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, UploadFile, File, HTTPException
 from pydantic import BaseModel
-from backend.services.data_parser import extract_csv_schema
+from backend.services.data_parser import extract_csv_schema, extract_db_schema
 from backend.agents.data_agent import talking_bi_app
 from langchain_core.messages import HumanMessage
 import uuid
@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from backend.core.database import get_db
 from backend.core.models import User
 from backend.core.auth import get_password_hash, verify_password, create_access_token, get_current_user
+from groq import Groq
 
 router = APIRouter()
 
@@ -38,6 +39,12 @@ class UserLogin(BaseModel):
 
 class URLUploadRequest(BaseModel):
     url: str
+
+class DatabaseConnectRequest(BaseModel):
+    connection_string: str
+    username: str = ""
+    password: str = ""
+    display_name: str = "external_db"
 
 @router.post("/signup")
 def signup(user: UserCreate, db: Session = Depends(get_db)):
@@ -116,6 +123,44 @@ def upload_csv_url(req: URLUploadRequest, current_user: dict = Depends(get_curre
         "schema": schema_info
     }
 
+@router.post("/connect-database")
+def connect_database(req: DatabaseConnectRequest, current_user: dict = Depends(get_current_user)):
+    """
+    Accept an external database connection string (SQLAlchemy format),
+    optional username/password, dump all tables to a local SQLite file,
+    and return the same schema format used by /upload-csv so the rest of
+    the pipeline (chat, dashboard) works without any changes.
+    """
+    connection_string = req.connection_string.strip()
+
+    # If username/password are provided separately, try to embed them.
+    # This handles cases where the user provides a bare dialect string like
+    # "postgresql://host/dbname" and fills the user/pass fields separately.
+    if req.username and req.password:
+        try:
+            from sqlalchemy.engine import make_url
+            from sqlalchemy.engine.url import URL
+            parsed = make_url(connection_string)
+            connection_string = parsed.set(
+                username=req.username,
+                password=req.password
+            ).render_as_string(hide_password=False)
+        except Exception:
+            # If parsing fails fall back to the raw string
+            pass
+
+    file_id = str(uuid.uuid4())
+    schema_info = extract_db_schema(connection_string, file_id, req.display_name)
+
+    if "error" in schema_info:
+        raise HTTPException(status_code=400, detail=f"Database connection failed: {schema_info['error']}")
+
+    return {
+        "message": "Database connected and schema extracted successfully",
+        "file_id": file_id,
+        "schema": schema_info
+    }
+
 @router.post("/chat")
 async def chat_with_data(request: ChatRequest, current_user: dict = Depends(get_current_user)):
     db_path = request.schema_info.get("db_path", os.path.join(UPLOAD_DIR, f"{request.file_id}.db"))
@@ -179,5 +224,32 @@ async def chat_with_data(request: ChatRequest, current_user: dict = Depends(get_
         # If it crashes, this prints the EXACT reason to your terminal
         print("\n" + "="*50)
         print(f"🔥 FATAL AGENT ERROR: {str(e)}")
-        print("="*50 + "\n")
         raise HTTPException(status_code=500, detail=f"Agent Error: {str(e)}")
+
+@router.post("/transcribe")
+async def transcribe_audio(audio: UploadFile = File(...), current_user: dict = Depends(get_current_user)):
+    try:
+        groq_api_key = os.getenv("GROQ_API_KEY")
+        if not groq_api_key:
+            raise HTTPException(status_code=500, detail="GROQ_API_KEY is not configured")
+            
+        print("🎤 Forwarding audio to Groq Whisper Model: whisper-large-v3-turbo")
+        
+        contents = await audio.read()
+        client = Groq(api_key=groq_api_key)
+        
+        # Audio file format constraint for Groq expects an extension string
+        filename = audio.filename if audio.filename else "recording.wav"
+        if not filename.endswith(('flac', 'mp3', 'mp4', 'mpeg', 'mpga', 'm4a', 'ogg', 'wav', 'webm')):
+            filename += ".wav"
+            
+        transcription = client.audio.transcriptions.create(
+            file=(filename, contents),
+            model="whisper-large-v3-turbo",
+            response_format="json",
+        )
+        
+        return {"text": transcription.text}
+    except Exception as e:
+        print(f"❌ Transcription error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Transcription failed: {str(e)}")
