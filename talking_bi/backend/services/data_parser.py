@@ -1,3 +1,9 @@
+import sys
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
+if hasattr(sys.stderr, 'reconfigure'):
+    sys.stderr.reconfigure(encoding='utf-8')
+
 import pandas as pd
 import io
 import sqlite3
@@ -6,8 +12,9 @@ from sqlalchemy import create_engine, inspect, text
 
 def extract_csv_schema(file_bytes: bytes, filename: str, file_id: str) -> dict:
     try:
-        # Read the raw bytes into Pandas
-        df = pd.read_csv(io.BytesIO(file_bytes))
+        # Decode the raw bytes safely to avoid Pandas C-engine charmap encode errors on Windows
+        csv_str = file_bytes.decode('utf-8', errors='replace')
+        df = pd.read_csv(io.StringIO(csv_str))
         
         # 1. ENFORCE ABSOLUTE PATHING
         # This guarantees it always looks for the talking_bi/backend/uploads folder
@@ -23,8 +30,8 @@ def extract_csv_schema(file_bytes: bytes, filename: str, file_id: str) -> dict:
         
         # --- ADD THESE 3 LINES RIGHT HERE ---
         print("\n" + "="*50)
-        print(f"🛑 DEBUG: ATTEMPTING TO SAVE SQLITE DB AT:")
-        print(f"👉 {db_path}")
+        print(f"[DEBUG] ATTEMPTING TO SAVE SQLITE DB AT:")
+        print(f">> {db_path}")
         print("="*50 + "\n")
         
         conn = sqlite3.connect(db_path)        
@@ -62,8 +69,8 @@ def extract_db_schema(connection_string: str, file_id: str, display_name: str = 
         db_path = os.path.join(upload_dir, f"{file_id}.db")
 
         print("\n" + "="*50)
-        print(f"🔌 DEBUG: Connecting to external DB: {connection_string[:40]}...")
-        print(f"👉 Local SQLite will be saved at: {db_path}")
+        print(f"[DEBUG] Connecting to external DB: {connection_string[:40]}...")
+        print(f">> Local SQLite will be saved at: {db_path}")
         print("="*50 + "\n")
 
         # Connect to the external database

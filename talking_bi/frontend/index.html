@@ -166,7 +166,8 @@
 
         function App() {
             const [currentView, setCurrentView] = useState("home");
-            const [authToken, setAuthToken] = useState(localStorage.getItem("token") || "");
+            const storedToken = localStorage.getItem("token") || "";
+            const [authToken, setAuthToken] = useState(storedToken.trim());
             const [fileData, setFileData] = useState(null);
             
             const [dashboardQuery, setDashboardQuery] = useState("");
@@ -190,6 +191,14 @@
                 setTimeout(() => setToast({ visible: false, message: "" }), 4000);
             };
 
+            const handleAuthError = () => {
+                localStorage.removeItem("token");
+                setAuthToken("");
+                setFileData(null);
+                setCurrentView("auth");
+                showToast("Session expired. Please log in again.");
+            };
+
             const handleUrlUpload = async (url) => {
                 if (!url) return;
                 try {
@@ -198,6 +207,7 @@
                         headers: { "Content-Type": "application/json", "Authorization": `Bearer ${authToken}` },
                         body: JSON.stringify({ url })
                     });
+                    if (res.status === 401) { handleAuthError(); return; }
                     const data = await res.json();
                     if (res.ok) {
                         setFileData({ fileId: data.file_id, filename: data.schema.filename, schema: data.schema });
@@ -219,10 +229,13 @@
                        body: formData,
                        headers: { "Authorization": `Bearer ${authToken}` }
                    });
+                    if (res.status === 401) { handleAuthError(); return; }
                     const data = await res.json();
                     if (res.ok) {
                         setFileData({ fileId: data.file_id, filename: data.schema.filename, schema: data.schema });
                         showToast(`Dataset "${file.name}" linked and analyzed.`);
+                    } else {
+                        showToast(data.detail || "Upload failed. Please try again.");
                     }
                 } catch (err) { showToast("Error connecting to server."); }
             };
@@ -272,6 +285,7 @@
                             schema_info: currentFileData.schema 
                         })
                     });
+                    if (res.status === 401) { handleAuthError(); return; }
                     const data = await res.json();
                     
                     if (res.ok) {
